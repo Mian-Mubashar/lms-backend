@@ -184,13 +184,28 @@ router.put('/:id', authorize('teacher', 'admin'), handleThumbnailUpload, async (
   try {
     const course = await Course.findById(req.params.id);
     if (!course) return res.status(404).json({ message: 'Course not found' });
-    if (req.user.role !== 'admin' && course.instructorId.toString() !== req.user.id) return res.status(403).json({ message: 'Access denied' });
-    ['title', 'description', 'category', 'status'].forEach((k) => { if (req.body[k]) course[k] = req.body[k]; });
+    if (req.user.role !== 'admin' && course.instructorId.toString() !== req.user.id) {
+      return res.status(403).json({ message: 'Access denied' });
+    }
+
+    if (req.body.title !== undefined) {
+      const trimmedTitle = String(req.body.title).trim();
+      if (trimmedTitle.length < 4) {
+        return res.status(400).json({ message: 'Course title must be at least 4 characters' });
+      }
+      course.title = trimmedTitle;
+    }
+
+    ['description', 'category', 'status'].forEach((k) => {
+      if (req.body[k] !== undefined) course[k] = req.body[k];
+    });
+
     if (req.file) {
       course.thumbnail = req.file.buffer
         ? `data:${req.file.mimetype || 'image/jpeg'};base64,${req.file.buffer.toString('base64')}`
         : req.file.path.replace(/\\/g, '/');
     }
+
     await course.save();
     res.json({ message: 'Course updated successfully', course: mapCourse(course) });
   } catch (error) {
