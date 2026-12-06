@@ -200,9 +200,9 @@ router.put('/:id', authorize('teacher', 'admin'), handleThumbnailUpload, async (
 
 router.delete('/:id', authorize('teacher', 'admin'), async (req, res) => {
   try {
-    const course = await Course.findById(req.params.id);
+    const course = await Course.findById(req.params.id).select('_id instructorId').lean();
     if (!course) return res.status(404).json({ message: 'Course not found' });
-    if (req.user.role !== 'admin' && course.instructorId.toString() !== req.user.id) {
+    if (req.user.role !== 'admin' && String(course.instructorId) !== String(req.user.id)) {
       return res.status(403).json({ message: 'Access denied' });
     }
 
@@ -223,10 +223,10 @@ router.delete('/:id', authorize('teacher', 'admin'), async (req, res) => {
       Enrollment.deleteMany({ courseId }),
       CourseMaterial.deleteMany({ courseId }),
       Attendance.deleteMany({ courseId }),
-      Feedback.deleteMany({ courseId })
+      Feedback.deleteMany({ courseId }),
+      Course.deleteOne({ _id: courseId })
     ]);
-    await course.deleteOne();
-    res.json({ message: 'Course deleted successfully' });
+    res.json({ message: 'Course deleted successfully', deletedId: courseId.toString() });
   } catch (error) {
     res.status(500).json({ message: 'Server error', error: error.message });
   }

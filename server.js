@@ -64,6 +64,12 @@ if (!isVercel) {
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+app.use('/api', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  next();
+});
 
 // Vercel serverless: connect Mongo once per warm instance (mongoose caches connection)
 if (isVercel) {
