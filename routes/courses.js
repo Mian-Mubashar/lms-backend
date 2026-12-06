@@ -17,10 +17,27 @@ const storage = isVercel
       },
       filename: (req, file, cb) => cb(null, `${Date.now()}-${file.originalname}`)
     });
-const upload = multer({ storage });
+const upload = multer({
+  storage,
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (file.mimetype && file.mimetype.startsWith('image/')) {
+      cb(null, true);
+      return;
+    }
+    cb(new Error('Only image files are allowed for thumbnails'));
+  }
+});
 router.use(authenticate);
 
-const mapCourse = (c, extra = {}) => ({ ...c.toJSON(), instructorId: c.instructorId?.toString(), ...extra });
+const mapCourse = (c, extra = {}) => {
+  const plain = typeof c?.toJSON === 'function' ? c.toJSON() : { ...c, id: c._id?.toString(), _id: undefined };
+  return {
+    ...plain,
+    instructorId: plain.instructorId?._id?.toString() || plain.instructorId?.toString() || '',
+    ...extra
+  };
+};
 
 router.get('/', async (req, res) => {
   try {
@@ -32,11 +49,25 @@ router.get('/', async (req, res) => {
     if (instructorId) filter.instructorId = instructorId;
     if (req.user.role === 'student') filter.status = 'published';
 
-    const courses = await Course.find(filter).sort({ createdAt: -1 }).populate('instructorId', 'firstName lastName');
+    const courses = await Course.find(filter)
+      .sort({ createdAt: -1 })
+      .populate('instructorId', 'firstName lastName')
+      .lean();
     const courseIds = courses.map((c) => c._id);
-    const enrollmentAgg = await Enrollment.aggregate([{ $match: { courseId: { $in: courseIds } } }, { $group: { _id: '$courseId', count: { $sum: 1 } } }]);
+
+    const [enrollmentAgg, myEnrollments] = courseIds.length
+      ? await Promise.all([
+          Enrollment.aggregate([
+            { $match: { courseId: { $in: courseIds } } },
+            { $group: { _id: '$courseId', count: { $sum: 1 } } }
+          ]),
+          req.user.role === 'student'
+            ? Enrollment.find({ studentId: req.user.id, courseId: { $in: courseIds } }).lean()
+            : Promise.resolve([])
+        ])
+      : [[], []];
+
     const enrollmentMap = Object.fromEntries(enrollmentAgg.map((r) => [r._id.toString(), r.count]));
-    const myEnrollments = req.user.role === 'student' ? await Enrollment.find({ studentId: req.user.id, courseId: { $in: courseIds } }).lean() : [];
     const myMap = Object.fromEntries(myEnrollments.map((e) => [e.courseId.toString(), e]));
 
     const out = courses.map((c) => mapCourse(c, {
@@ -138,9 +169,22 @@ router.get('/:id', async (req, res) => {
   }
 });
 
-router.post('/', authorize('teacher', 'admin'), upload.single('thumbnail'), async (req, res) => {
+const handleThumbnailUpload = (req, res, next) => {
+  upload.single('thumbnail')(req, res, (err) => {
+    if (err) {
+      return res.status(400).json({ message: err.message || 'Invalid thumbnail upload' });
+    }
+    next();
+  });
+};
+
+router.post('/', authorize('teacher', 'admin'), handleThumbnailUpload, async (req, res) => {
   try {
-    const { title, description, category, status = 'draft' } = req.body;
+    const title = String(req.body.title || '').trim();
+    if (title.length < 4) {
+      return res.status(400).json({ message: 'Course title must be at least 4 characters' });
+    }
+    const { description = '', category = '', status = 'draft' } = req.body;
     const thumbnail = req.file
       ? (req.file.buffer
           ? `data:${req.file.mimetype || 'image/jpeg'};base64,${req.file.buffer.toString('base64')}`
@@ -153,7 +197,7 @@ router.post('/', authorize('teacher', 'admin'), upload.single('thumbnail'), asyn
   }
 });
 
-router.put('/:id', authorize('teacher', 'admin'), upload.single('thumbnail'), async (req, res) => {
+router.put('/:id', authorize('teacher', 'admin'), handleThumbnailUpload, async (req, res) => {
   try {
     const course = await Course.findById(req.params.id);
     if (!course) return res.status(404).json({ message: 'Course not found' });

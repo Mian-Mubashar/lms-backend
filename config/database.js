@@ -50,7 +50,12 @@ const connect = (callback) => {
       )
     );
   }
-  const options = { autoIndex: true };
+  const options = {
+    autoIndex: !isCloudHost,
+    serverSelectionTimeoutMS: 8000,
+    maxPoolSize: 10,
+    minPoolSize: 1
+  };
   mongoose
     .connect(uri, options)
     .then(() => callback(null))
