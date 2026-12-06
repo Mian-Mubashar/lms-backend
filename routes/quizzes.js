@@ -1,6 +1,7 @@
 const express = require('express');
 const { authenticate, authorize } = require('../middleware/auth');
 const { Quiz, QuizQuestion, QuizAttempt, Course, Enrollment } = require('../models');
+const { recalculateCourseProgress } = require('../utils/progress');
 
 const router = express.Router();
 router.use(authenticate);
@@ -130,7 +131,14 @@ router.post('/:id/submit', authorize('student'), async (req, res) => {
       evaluation[key] = { correct: isCorrect, userAnswer, correctAnswer: q.correctAnswer, points: isCorrect ? q.points : 0 };
     }
     await QuizAttempt.create({ quizId: req.params.id, studentId: req.user.id, answers, score });
-    res.json({ message: 'Quiz submitted successfully', score, maxScore: quiz.maxScore, evaluation });
+    const progressResult = await recalculateCourseProgress(req.user.id, quiz.courseId);
+    res.json({
+      message: 'Quiz submitted successfully',
+      score,
+      maxScore: quiz.maxScore,
+      evaluation,
+      progress: progressResult?.progress ?? 0
+    });
   } catch (error) {
     res.status(500).json({ message: 'Server error', error: error.message });
   }

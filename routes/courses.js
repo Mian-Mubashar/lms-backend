@@ -4,6 +4,7 @@ const multer = require('multer');
 const fs = require('fs');
 const PDFDocument = require('pdfkit');
 const { Course, User, Enrollment, CourseMaterial, Assignment, AssignmentSubmission, Quiz, QuizQuestion, QuizAttempt, Attendance, Feedback } = require('../models');
+const { recalculateCourseProgress } = require('../utils/progress');
 
 const router = express.Router();
 const isVercel = Boolean(process.env.VERCEL);
@@ -102,27 +103,9 @@ router.get('/:id/students', authorize('teacher', 'admin'), async (req, res) => {
 
 router.get('/:id/certificate/status', authorize('student'), async (req, res) => {
   try {
-    const courseId = req.params.id;
-    const studentId = req.user.id;
-    const enrollment = await Enrollment.findOne({ studentId, courseId });
-    if (!enrollment) return res.status(403).json({ message: 'You are not enrolled in this course' });
-
-    const assignments = await Assignment.find({ courseId }).select('_id').lean();
-    const assignmentIds = assignments.map((a) => a._id);
-    const quizzes = await Quiz.find({ courseId }).select('_id').lean();
-    const quizIds = quizzes.map((q) => q._id);
-    const completedAssignments = assignmentIds.length ? await AssignmentSubmission.distinct('assignmentId', { studentId, assignmentId: { $in: assignmentIds } }).then((r) => r.length) : 0;
-    const completedQuizzes = quizIds.length ? await QuizAttempt.distinct('quizId', { studentId, quizId: { $in: quizIds } }).then((r) => r.length) : 0;
-    const totalAssignments = assignmentIds.length;
-    const totalQuizzes = quizIds.length;
-    const totalRequired = totalAssignments + totalQuizzes;
-    const totalCompleted = completedAssignments + completedQuizzes;
-    const progress = totalRequired > 0 ? Math.round((totalCompleted / totalRequired) * 100) : 0;
-    const eligible = totalRequired > 0 && completedAssignments >= totalAssignments && completedQuizzes >= totalQuizzes;
-    enrollment.progress = progress;
-    enrollment.completed = eligible;
-    await enrollment.save();
-    res.json({ eligible, progress, summary: { completedAssignments, totalAssignments, completedQuizzes, totalQuizzes } });
+    const result = await recalculateCourseProgress(req.user.id, req.params.id);
+    if (!result) return res.status(403).json({ message: 'You are not enrolled in this course' });
+    res.json(result);
   } catch (error) {
     res.status(500).json({ message: 'Server error', error: error.message });
   }

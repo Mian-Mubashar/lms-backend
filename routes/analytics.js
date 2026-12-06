@@ -1,6 +1,7 @@
 const express = require('express');
 const { authenticate } = require('../middleware/auth');
 const { User, Course, Enrollment, Assignment, AssignmentSubmission, Quiz, QuizAttempt, Feedback } = require('../models');
+const { recalculateCourseProgress } = require('../utils/progress');
 
 const router = express.Router();
 router.use(authenticate);
@@ -39,8 +40,22 @@ router.get('/dashboard', async (req, res) => {
       const quizScores = await QuizAttempt.find({ studentId: req.user.id }).select('score').lean();
       const all = [...scores, ...quizScores].map((s) => Number(s.score) || 0);
       analytics.averageScore = all.length ? all.reduce((a, b) => a + b, 0) / all.length : 0;
-      const enrollments = await Enrollment.find({ studentId: req.user.id }).populate('courseId', 'title').lean();
-      analytics.progressByCourse = enrollments.map((e) => ({ id: e.courseId?._id?.toString(), title: e.courseId?.title || '', progress: e.progress, completed: e.completed }));
+      const enrollments = await Enrollment.find({ studentId: req.user.id }).populate('courseId', 'title');
+      const progressByCourse = await Promise.all(
+        enrollments
+          .filter((e) => e.courseId)
+          .map(async (e) => {
+            const result = await recalculateCourseProgress(req.user.id, e.courseId._id, e);
+            return {
+              id: e.courseId._id.toString(),
+              title: e.courseId.title || '',
+              progress: result ? result.progress : e.progress,
+              completed: result ? result.eligible : e.completed
+            };
+          })
+      );
+      analytics.completedCourses = progressByCourse.filter((c) => c.completed).length;
+      analytics.progressByCourse = progressByCourse;
     }
     res.json({ analytics });
   } catch (error) {

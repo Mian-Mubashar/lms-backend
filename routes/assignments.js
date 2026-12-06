@@ -4,6 +4,7 @@ const multer = require('multer');
 const fs = require('fs');
 const path = require('path');
 const { Assignment, Course, Enrollment, AssignmentSubmission, User } = require('../models');
+const { recalculateCourseProgress } = require('../utils/progress');
 
 const isVercel = Boolean(process.env.VERCEL);
 const router = express.Router();
@@ -112,9 +113,11 @@ router.post('/:id/submit', authorize('student'), upload.single('file'), async (r
       if (req.file?.path) existing.filePath = req.file.path;
       existing.submittedAt = new Date();
       await existing.save();
+      await recalculateCourseProgress(req.user.id, assignment.courseId);
       return res.json({ message: 'Submission updated successfully' });
     }
     await AssignmentSubmission.create({ assignmentId: req.params.id, studentId: req.user.id, submissionText: req.body.submissionText, filePath: req.file?.path || null });
+    await recalculateCourseProgress(req.user.id, assignment.courseId);
     res.status(201).json({ message: 'Assignment submitted successfully' });
   } catch (error) {
     res.status(500).json({ message: 'Server error', error: error.message });
