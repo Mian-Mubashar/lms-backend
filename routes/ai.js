@@ -1109,12 +1109,13 @@ router.post('/pro-studio', async (req, res) => {
       return res.json({ source: 'fallback', feature: normalizedFeature, ...fallbackPayloads[normalizedFeature] });
     }
 
-    const completion = await openaiClient.chat.completions.create({
-      model: getChatModel(),
-      messages: [
-        {
-          role: 'system',
-          content: `You are an advanced LMS copilot.
+    try {
+      const raw = await requestJsonCompletion(openaiClient, {
+        model: getChatModel(),
+        messages: [
+          {
+            role: 'system',
+            content: `You are an advanced LMS copilot.
 Return ONLY valid JSON object:
 {
   "title": "string",
@@ -1127,30 +1128,36 @@ Rules:
 - sections length: 4-6
 - checklist length: 3-5
 - nextActions length: 3-5`
-        },
-        {
-          role: 'user',
-          content: `Generate a ${normalizedFeature} for:
+          },
+          {
+            role: 'user',
+            content: `Generate a ${normalizedFeature} for:
 Topic: ${topic}
 Audience: ${audience}
 Level: ${normalizedLevel}
 Context: ${context || 'none'}`
-        }
-      ],
-      temperature: 0.6,
-      max_tokens: 700
-    });
+          }
+        ],
+        temperature: 0.6,
+        max_tokens: usingGroq() ? 1200 : 700
+      });
 
-    const raw = completion.choices[0].message.content.trim();
-    const parsed = JSON.parse(raw.replace(/^```json/i, '').replace(/^```/, '').replace(/```$/, '').trim());
-    return res.json({
-      source: 'openai',
-      feature: normalizedFeature,
-      title: parsed.title || fallbackPayloads[normalizedFeature].title,
-      sections: Array.isArray(parsed.sections) ? parsed.sections : fallbackPayloads[normalizedFeature].sections,
-      checklist: Array.isArray(parsed.checklist) ? parsed.checklist : fallbackPayloads[normalizedFeature].checklist,
-      nextActions: Array.isArray(parsed.nextActions) ? parsed.nextActions : fallbackPayloads[normalizedFeature].nextActions
-    });
+      const parsed = parseAssistantJson(raw);
+      if (!parsed) {
+        return res.json({ source: 'fallback', feature: normalizedFeature, ...fallbackPayloads[normalizedFeature] });
+      }
+      return res.json({
+        source: usingGroq() ? 'groq' : 'openai',
+        feature: normalizedFeature,
+        title: parsed.title || fallbackPayloads[normalizedFeature].title,
+        sections: Array.isArray(parsed.sections) ? parsed.sections : fallbackPayloads[normalizedFeature].sections,
+        checklist: Array.isArray(parsed.checklist) ? parsed.checklist : fallbackPayloads[normalizedFeature].checklist,
+        nextActions: Array.isArray(parsed.nextActions) ? parsed.nextActions : fallbackPayloads[normalizedFeature].nextActions
+      });
+    } catch (aiErr) {
+      console.warn('AI pro studio external call failed, using fallback:', aiErr.message);
+      return res.json({ source: 'fallback', feature: normalizedFeature, ...fallbackPayloads[normalizedFeature] });
+    }
   } catch (error) {
     console.error('AI pro studio error:', error);
     return res.status(500).json({ message: 'Server error', error: error.message });
@@ -1203,37 +1210,44 @@ router.post('/exam-lab', async (req, res) => {
         return res.json(fallbackGenerated);
       }
 
-      const completion = await openaiClient.chat.completions.create({
-        model: getChatModel(),
-        messages: [
-          {
-            role: 'system',
-            content: `Return ONLY JSON object with keys:
+      try {
+        const raw = await requestJsonCompletion(openaiClient, {
+          model: getChatModel(),
+          messages: [
+            {
+              role: 'system',
+              content: `Return ONLY JSON object with keys:
 title (string), scenario (string), tasks (array of 3 strings), rubric (array of 3 strings).
 Keep it concise, practical, and interview/exam quality.`
-          },
-          {
-            role: 'user',
-            content: `Generate an exam-style practical scenario.
+            },
+            {
+              role: 'user',
+              content: `Generate an exam-style practical scenario.
 Topic: ${topic}
 Level: ${normalizedLevel}
 Context: ${promptContext || 'none'}`
-          }
-        ],
-        temperature: 0.6,
-        max_tokens: 550
-      });
+            }
+          ],
+          temperature: 0.6,
+          max_tokens: usingGroq() ? 1000 : 550
+        });
 
-      const raw = completion.choices[0].message.content.trim();
-      const parsed = JSON.parse(raw.replace(/^```json/i, '').replace(/^```/, '').replace(/```$/, '').trim());
-      return res.json({
-        source: 'openai',
-        mode: 'generate',
-        title: parsed.title || fallbackGenerated.title,
-        scenario: parsed.scenario || fallbackGenerated.scenario,
-        tasks: Array.isArray(parsed.tasks) ? parsed.tasks : fallbackGenerated.tasks,
-        rubric: Array.isArray(parsed.rubric) ? parsed.rubric : fallbackGenerated.rubric
-      });
+        const parsed = parseAssistantJson(raw);
+        if (!parsed) {
+          return res.json(fallbackGenerated);
+        }
+        return res.json({
+          source: usingGroq() ? 'groq' : 'openai',
+          mode: 'generate',
+          title: parsed.title || fallbackGenerated.title,
+          scenario: parsed.scenario || fallbackGenerated.scenario,
+          tasks: Array.isArray(parsed.tasks) ? parsed.tasks : fallbackGenerated.tasks,
+          rubric: Array.isArray(parsed.rubric) ? parsed.rubric : fallbackGenerated.rubric
+        });
+      } catch (aiErr) {
+        console.warn('AI exam lab generate failed, using fallback:', aiErr.message);
+        return res.json(fallbackGenerated);
+      }
     }
 
     if (!question || !studentAnswer) {
@@ -1259,36 +1273,43 @@ Context: ${promptContext || 'none'}`
       return res.json(fallbackEvaluation);
     }
 
-    const completion = await openaiClient.chat.completions.create({
-      model: getChatModel(),
-      messages: [
-        {
-          role: 'system',
-          content: `You are an exam evaluator.
+    try {
+      const raw = await requestJsonCompletion(openaiClient, {
+        model: getChatModel(),
+        messages: [
+          {
+            role: 'system',
+            content: `You are an exam evaluator.
 Return ONLY JSON with keys:
 score (number 0-100), strengths (array of 2-4 strings), improvements (array of 2-4 strings), feedback (string).`
-        },
-        {
-          role: 'user',
-          content: `Evaluate this answer.
+          },
+          {
+            role: 'user',
+            content: `Evaluate this answer.
 Question: ${question}
 Student Answer: ${studentAnswer}`
-        }
-      ],
-      temperature: 0.3,
-      max_tokens: 500
-    });
+          }
+        ],
+        temperature: 0.3,
+        max_tokens: usingGroq() ? 900 : 500
+      });
 
-    const raw = completion.choices[0].message.content.trim();
-    const parsed = JSON.parse(raw.replace(/^```json/i, '').replace(/^```/, '').replace(/```$/, '').trim());
-    return res.json({
-      source: 'openai',
-      mode: 'evaluate',
-      score: Number.isFinite(Number(parsed.score)) ? Number(parsed.score) : fallbackEvaluation.score,
-      strengths: Array.isArray(parsed.strengths) ? parsed.strengths : fallbackEvaluation.strengths,
-      improvements: Array.isArray(parsed.improvements) ? parsed.improvements : fallbackEvaluation.improvements,
-      feedback: parsed.feedback || fallbackEvaluation.feedback
-    });
+      const parsed = parseAssistantJson(raw);
+      if (!parsed) {
+        return res.json(fallbackEvaluation);
+      }
+      return res.json({
+        source: usingGroq() ? 'groq' : 'openai',
+        mode: 'evaluate',
+        score: Number.isFinite(Number(parsed.score)) ? Number(parsed.score) : fallbackEvaluation.score,
+        strengths: Array.isArray(parsed.strengths) ? parsed.strengths : fallbackEvaluation.strengths,
+        improvements: Array.isArray(parsed.improvements) ? parsed.improvements : fallbackEvaluation.improvements,
+        feedback: parsed.feedback || fallbackEvaluation.feedback
+      });
+    } catch (aiErr) {
+      console.warn('AI exam lab evaluate failed, using fallback:', aiErr.message);
+      return res.json(fallbackEvaluation);
+    }
   } catch (error) {
     console.error('AI exam lab error:', error);
     return res.status(500).json({ message: 'Server error', error: error.message });
@@ -1339,12 +1360,13 @@ router.post('/study-coach', async (req, res) => {
       return res.json(fallback);
     }
 
-    const completion = await openaiClient.chat.completions.create({
-      model: getChatModel(),
-      messages: [
-        {
-          role: 'system',
-          content: `Return ONLY JSON:
+    try {
+      const raw = await requestJsonCompletion(openaiClient, {
+        model: getChatModel(),
+        messages: [
+          {
+            role: 'system',
+            content: `Return ONLY JSON:
 {
  "title":"string",
  "plan":["string"],
@@ -1353,29 +1375,35 @@ router.post('/study-coach', async (req, res) => {
  "examReadiness":["string"]
 }
 Make this practical for students. Keep each item concise and actionable.`
-        },
-        {
-          role: 'user',
-          content: `Create a personalized study coach output.
+          },
+          {
+            role: 'user',
+            content: `Create a personalized study coach output.
 Topic: ${topic}
 Hours per day: ${hours}
 Goal: ${goal}`
-        }
-      ],
-      temperature: 0.55,
-      max_tokens: 650
-    });
+          }
+        ],
+        temperature: 0.55,
+        max_tokens: usingGroq() ? 1100 : 650
+      });
 
-    const raw = completion.choices[0].message.content.trim();
-    const parsed = JSON.parse(raw.replace(/^```json/i, '').replace(/^```/, '').replace(/```$/, '').trim());
-    return res.json({
-      source: 'openai',
-      title: parsed.title || fallback.title,
-      plan: Array.isArray(parsed.plan) ? parsed.plan : fallback.plan,
-      checklist: Array.isArray(parsed.checklist) ? parsed.checklist : fallback.checklist,
-      revisionTips: Array.isArray(parsed.revisionTips) ? parsed.revisionTips : fallback.revisionTips,
-      examReadiness: Array.isArray(parsed.examReadiness) ? parsed.examReadiness : fallback.examReadiness
-    });
+      const parsed = parseAssistantJson(raw);
+      if (!parsed) {
+        return res.json(fallback);
+      }
+      return res.json({
+        source: usingGroq() ? 'groq' : 'openai',
+        title: parsed.title || fallback.title,
+        plan: Array.isArray(parsed.plan) ? parsed.plan : fallback.plan,
+        checklist: Array.isArray(parsed.checklist) ? parsed.checklist : fallback.checklist,
+        revisionTips: Array.isArray(parsed.revisionTips) ? parsed.revisionTips : fallback.revisionTips,
+        examReadiness: Array.isArray(parsed.examReadiness) ? parsed.examReadiness : fallback.examReadiness
+      });
+    } catch (aiErr) {
+      console.warn('AI study coach external call failed, using fallback:', aiErr.message);
+      return res.json(fallback);
+    }
   } catch (error) {
     console.error('AI study coach error:', error);
     return res.status(500).json({ message: 'Server error', error: error.message });
