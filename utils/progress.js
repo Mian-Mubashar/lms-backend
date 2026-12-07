@@ -3,11 +3,32 @@ const {
   Assignment,
   AssignmentSubmission,
   Quiz,
+  QuizQuestion,
   QuizAttempt
 } = require('../models');
 const { calculateGrade } = require('./certificatePdf');
 
 const roundScore = (value) => Math.round((Number(value) || 0) * 10) / 10;
+
+/**
+ * Resolves an attempt's score normalized to quiz.maxScore.
+ * Legacy attempts stored raw summed question points without scaling.
+ */
+function resolveQuizAttemptScore(attempt, quizMaxScore, totalQuestionPoints) {
+  const numericScore = Number(attempt?.score) || 0;
+  const maxScore = Number(quizMaxScore) || 100;
+  const qPoints = Number(totalQuestionPoints) || 0;
+
+  if (attempt?.scaledToMax) {
+    return roundScore(numericScore);
+  }
+
+  if (qPoints > 0 && maxScore > 0 && maxScore !== qPoints && numericScore <= qPoints) {
+    return roundScore((numericScore / qPoints) * maxScore);
+  }
+
+  return roundScore(numericScore);
+}
 
 /**
  * Recalculates a student's course progress, completion eligibility, and
@@ -29,7 +50,7 @@ async function recalculateCourseProgress(studentId, courseId, existingEnrollment
   const assignmentIds = assignments.map((a) => a._id);
   const quizIds = quizzes.map((q) => q._id);
 
-  const [submissions, attempts] = await Promise.all([
+  const [submissions, attempts, questionTotalsAgg] = await Promise.all([
     assignmentIds.length
       ? AssignmentSubmission.find({
           studentId,
@@ -43,24 +64,38 @@ async function recalculateCourseProgress(studentId, courseId, existingEnrollment
           studentId,
           quizId: { $in: quizIds }
         })
-          .select('quizId score')
+          .select('quizId score rawPoints totalQuestionPoints scaledToMax')
           .lean()
+      : Promise.resolve([]),
+    quizIds.length
+      ? QuizQuestion.aggregate([
+          { $match: { quizId: { $in: quizIds } } },
+          { $group: { _id: '$quizId', totalPoints: { $sum: { $ifNull: ['$points', 1] } } } }
+        ])
       : Promise.resolve([])
   ]);
 
+  const quizPointsMap = new Map(
+    questionTotalsAgg.map((item) => [item._id.toString(), Number(item.totalPoints) || 0])
+  );
+  const quizMaxMap = new Map(
+    quizzes.map((q) => [q._id.toString(), Number(q.maxScore) || 100])
+  );
+
   const submissionMap = new Map();
   for (const sub of submissions) {
-    const key = sub.assignmentId.toString();
-    submissionMap.set(key, sub);
+    submissionMap.set(sub.assignmentId.toString(), sub);
   }
 
   const bestQuizScoreMap = new Map();
   for (const att of attempts) {
     const key = att.quizId.toString();
-    const numeric = Number(att.score) || 0;
+    const qMax = quizMaxMap.get(key) || 100;
+    const qPoints = att.totalQuestionPoints || quizPointsMap.get(key) || 0;
+    const resolved = resolveQuizAttemptScore(att, qMax, qPoints);
     const prev = bestQuizScoreMap.get(key);
-    if (prev === undefined || numeric > prev) {
-      bestQuizScoreMap.set(key, numeric);
+    if (prev === undefined || resolved > prev) {
+      bestQuizScoreMap.set(key, resolved);
     }
   }
 
@@ -143,4 +178,4 @@ async function recalculateCourseProgress(studentId, courseId, existingEnrollment
   };
 }
 
-module.exports = { recalculateCourseProgress };
+module.exports = { recalculateCourseProgress, resolveQuizAttemptScore };

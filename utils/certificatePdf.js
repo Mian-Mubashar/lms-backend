@@ -200,7 +200,9 @@ function renderCertificatePdf(res, data) {
       ? 'N/A'
       : marks.gradedAssignments > 0
       ? `${marks.assignmentEarned} / ${marks.assignmentMax}`
-      : `${marks.completedAssignments}/${marks.totalAssignments} (Pending)`;
+      : marks.completedAssignments > 0
+      ? `${marks.completedAssignments}/${marks.totalAssignments} (Ungraded)`
+      : 'Not Submitted';
   const quizzesLabel =
     marks.totalQuizzes === 0
       ? 'N/A'

@@ -1,7 +1,7 @@
 const express = require('express');
 const { authenticate, authorize } = require('../middleware/auth');
 const { Quiz, QuizQuestion, QuizAttempt, Course, Enrollment } = require('../models');
-const { recalculateCourseProgress } = require('../utils/progress');
+const { recalculateCourseProgress, resolveQuizAttemptScore } = require('../utils/progress');
 
 const router = express.Router();
 router.use(authenticate);
@@ -16,12 +16,40 @@ router.get('/', async (req, res) => {
       filter.courseId = filter.courseId || { $in: ids };
     }
     const quizzes = await Quiz.find(filter).sort({ createdAt: -1 }).lean();
-    const courses = await Course.find({ _id: { $in: quizzes.map((q) => q.courseId) } }).select('title').lean();
+    const quizIds = quizzes.map((q) => q._id);
+    const [courses, questionTotalsAgg] = await Promise.all([
+      Course.find({ _id: { $in: quizzes.map((q) => q.courseId) } }).select('title').lean(),
+      quizIds.length
+        ? QuizQuestion.aggregate([
+            { $match: { quizId: { $in: quizIds } } },
+            { $group: { _id: '$quizId', totalPoints: { $sum: { $ifNull: ['$points', 1] } } } }
+          ])
+        : Promise.resolve([])
+    ]);
     const courseMap = Object.fromEntries(courses.map((c) => [c._id.toString(), c.title]));
+    const quizPointsMap = Object.fromEntries(
+      questionTotalsAgg.map((item) => [item._id.toString(), Number(item.totalPoints) || 0])
+    );
+
     const out = [];
     for (const quiz of quizzes) {
-      const row = { ...quiz, id: quiz._id.toString(), _id: undefined, courseTitle: courseMap[quiz.courseId.toString()] || '' };
-      if (req.user.role === 'student') row.lastAttempt = await QuizAttempt.findOne({ quizId: quiz._id, studentId: req.user.id }).sort({ completedAt: -1 }).lean();
+      const qIdStr = quiz._id.toString();
+      const row = {
+        ...quiz,
+        id: qIdStr,
+        _id: undefined,
+        courseTitle: courseMap[quiz.courseId.toString()] || ''
+      };
+      if (req.user.role === 'student') {
+        const lastAttempt = await QuizAttempt.findOne({ quizId: quiz._id, studentId: req.user.id })
+          .sort({ completedAt: -1 })
+          .lean();
+        if (lastAttempt) {
+          const totalQPoints = lastAttempt.totalQuestionPoints || quizPointsMap[qIdStr] || 0;
+          lastAttempt.score = resolveQuizAttemptScore(lastAttempt, quiz.maxScore, totalQPoints);
+        }
+        row.lastAttempt = lastAttempt;
+      }
       out.push(row);
     }
     res.json({ quizzes: out });
@@ -121,21 +149,49 @@ router.post('/:id/submit', authorize('student'), async (req, res) => {
     if (!quiz) return res.status(404).json({ message: 'Quiz not found' });
     const answers = req.body.answers || {};
     const questions = await QuizQuestion.find({ quizId: req.params.id }).lean();
-    let score = 0;
+    let rawPoints = 0;
+    let totalQuestionPoints = 0;
     const evaluation = {};
     for (const q of questions) {
       const key = q._id.toString();
+      const pts = Number(q.points) > 0 ? Number(q.points) : 1;
+      totalQuestionPoints += pts;
       const userAnswer = answers[key];
-      const isCorrect = userAnswer === q.correctAnswer;
-      if (isCorrect) score += q.points;
-      evaluation[key] = { correct: isCorrect, userAnswer, correctAnswer: q.correctAnswer, points: isCorrect ? q.points : 0 };
+      const isCorrect =
+        userAnswer !== undefined &&
+        userAnswer !== null &&
+        String(userAnswer).trim().toLowerCase() === String(q.correctAnswer ?? '').trim().toLowerCase();
+      if (isCorrect) rawPoints += pts;
+      evaluation[key] = {
+        correct: isCorrect,
+        userAnswer,
+        correctAnswer: q.correctAnswer,
+        points: isCorrect ? pts : 0
+      };
     }
-    await QuizAttempt.create({ quizId: req.params.id, studentId: req.user.id, answers, score });
+
+    const quizMax = Number(quiz.maxScore) || totalQuestionPoints || 100;
+    const scaledScore =
+      totalQuestionPoints > 0
+        ? Math.round((rawPoints / totalQuestionPoints) * quizMax * 10) / 10
+        : 0;
+
+    await QuizAttempt.create({
+      quizId: req.params.id,
+      studentId: req.user.id,
+      answers,
+      score: scaledScore,
+      rawPoints,
+      totalQuestionPoints,
+      scaledToMax: true
+    });
     const progressResult = await recalculateCourseProgress(req.user.id, quiz.courseId);
     res.json({
       message: 'Quiz submitted successfully',
-      score,
-      maxScore: quiz.maxScore,
+      score: scaledScore,
+      maxScore: quizMax,
+      rawPoints,
+      totalQuestionPoints,
       evaluation,
       progress: progressResult?.progress ?? 0
     });

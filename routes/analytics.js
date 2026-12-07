@@ -32,16 +32,10 @@ router.get('/dashboard', async (req, res) => {
       analytics.coursePerformance = courses.map((c) => ({ id: c._id.toString(), title: c.title, enrolledStudents: pMap[c._id.toString()] || 0, avgRating: rMap[c._id.toString()] || 0 }));
       analytics.recentActivity = [];
     } else {
-      analytics.enrolledCourses = await Enrollment.countDocuments({ studentId: req.user.id });
-      analytics.completedCourses = await Enrollment.countDocuments({ studentId: req.user.id, completed: true });
       analytics.submittedAssignments = await AssignmentSubmission.countDocuments({ studentId: req.user.id });
       analytics.quizAttempts = await QuizAttempt.countDocuments({ studentId: req.user.id });
-      const scores = await AssignmentSubmission.find({ studentId: req.user.id, score: { $ne: null } }).select('score').lean();
-      const quizScores = await QuizAttempt.find({ studentId: req.user.id }).select('score').lean();
-      const all = [...scores, ...quizScores].map((s) => Number(s.score) || 0);
-      analytics.averageScore = all.length ? all.reduce((a, b) => a + b, 0) / all.length : 0;
       const enrollments = await Enrollment.find({ studentId: req.user.id }).populate('courseId', 'title');
-      const progressByCourse = await Promise.all(
+      const courseResults = await Promise.all(
         enrollments
           .filter((e) => e.courseId)
           .map(async (e) => {
@@ -50,12 +44,17 @@ router.get('/dashboard', async (req, res) => {
               id: e.courseId._id.toString(),
               title: e.courseId.title || '',
               progress: result ? result.progress : e.progress,
-              completed: result ? result.eligible : e.completed
+              completed: result ? result.eligible : e.completed,
+              marks: result?.marks || null
             };
           })
       );
-      analytics.completedCourses = progressByCourse.filter((c) => c.completed).length;
-      analytics.progressByCourse = progressByCourse;
+      const totalEarned = courseResults.reduce((acc, c) => acc + (c.marks?.overallEarned || 0), 0);
+      const totalMax = courseResults.reduce((acc, c) => acc + (c.marks?.overallMax || 0), 0);
+      analytics.averageScore = totalMax > 0 ? Math.round((totalEarned / totalMax) * 1000) / 10 : 0;
+      analytics.enrolledCourses = courseResults.length;
+      analytics.completedCourses = courseResults.filter((c) => c.completed).length;
+      analytics.progressByCourse = courseResults.map(({ marks, ...rest }) => rest);
     }
     res.json({ analytics });
   } catch (error) {

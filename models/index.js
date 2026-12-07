@@ -99,6 +99,9 @@ const quizAttemptSchema = new mongoose.Schema({
   studentId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
   answers: { type: mongoose.Schema.Types.Mixed, default: {} },
   score: { type: Number, default: 0 },
+  rawPoints: { type: Number, default: null },
+  totalQuestionPoints: { type: Number, default: null },
+  scaledToMax: { type: Boolean, default: false },
   completedAt: { type: Date, default: Date.now }
 }, baseOptions);
 
