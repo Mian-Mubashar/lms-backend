@@ -2,9 +2,9 @@ const express = require('express');
 const { authenticate, authorize } = require('../middleware/auth');
 const multer = require('multer');
 const fs = require('fs');
-const PDFDocument = require('pdfkit');
 const { Course, User, Enrollment, CourseMaterial, Assignment, AssignmentSubmission, Quiz, QuizQuestion, QuizAttempt, Attendance, Feedback } = require('../models');
 const { recalculateCourseProgress } = require('../utils/progress');
+const { renderCertificatePdf } = require('../utils/certificatePdf');
 
 const router = express.Router();
 const isVercel = Boolean(process.env.VERCEL);
@@ -115,20 +115,35 @@ router.get('/:id/certificate/download', authorize('student'), async (req, res) =
   try {
     const course = await Course.findById(req.params.id).populate('instructorId', 'firstName lastName');
     if (!course) return res.status(404).json({ message: 'Course not found' });
-    const enrollment = await Enrollment.findOne({ studentId: req.user.id, courseId: req.params.id });
-    if (!enrollment || !enrollment.completed) return res.status(400).json({ message: 'Complete all quizzes and assignments to unlock certificate' });
+
+    const status = await recalculateCourseProgress(req.user.id, req.params.id);
+    if (!status) {
+      return res.status(403).json({ message: 'You are not enrolled in this course' });
+    }
+    if (!status.eligible) {
+      return res.status(400).json({ message: 'Complete all quizzes and assignments to unlock certificate' });
+    }
+
     const fileName = `certificate-${String(course.title || 'course').replace(/\s+/g, '-').toLowerCase()}.pdf`;
     const certificateId = `LMS-${course.id}-${req.user.id}-${new Date().getFullYear()}`;
+    const issuedDate = new Date().toLocaleDateString('en-US', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric'
+    });
+
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
-    const doc = new PDFDocument({ size: 'A4', margin: 50 });
-    doc.pipe(res);
-    doc.rect(25, 25, doc.page.width - 50, doc.page.height - 50).lineWidth(4).stroke('#0ea5e9');
-    doc.fontSize(34).fillColor('#0f172a').text('Certificate of Completion', 0, 120, { align: 'center' });
-    doc.fontSize(30).text(`${req.user.firstName} ${req.user.lastName}`, 0, 230, { align: 'center', underline: true });
-    doc.fontSize(22).fillColor('#0369a1').text(course.title, 60, 320, { align: 'center', width: doc.page.width - 120 });
-    doc.fontSize(12).fillColor('#334155').text(`Instructor: ${course.instructorId?.firstName || ''} ${course.instructorId?.lastName || ''}`, 70, 420, { align: 'left' }).text(`Certificate ID: ${certificateId}`, 70, 460, { align: 'left' });
-    doc.end();
+
+    renderCertificatePdf(res, {
+      studentName: `${req.user.firstName} ${req.user.lastName}`.trim(),
+      courseTitle: course.title,
+      courseCategory: course.category,
+      instructorName: `${course.instructorId?.firstName || ''} ${course.instructorId?.lastName || ''}`.trim() || 'Course Instructor',
+      certificateId,
+      issuedDate,
+      marks: status.marks
+    });
   } catch (error) {
     res.status(500).json({ message: 'Server error', error: error.message });
   }
