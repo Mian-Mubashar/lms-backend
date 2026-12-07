@@ -15,6 +15,7 @@ const {
   AssignmentSubmission,
   Quiz
 } = require('../models');
+const { buildSmartQuizQuestions } = require('../utils/quizFallback');
 
 const router = express.Router();
 
@@ -539,64 +540,13 @@ router.post('/generate-quiz-questions', async (req, res) => {
 
     const normalizedCount = Math.min(Math.max(Number(count) || 5, 1), 10);
     const mode = ['fast', 'accurate', 'exam'].includes(generationMode) ? generationMode : 'accurate';
-    const buildFallbackQuestions = () => {
-      const starters = [
-        'Which statement best describes',
-        'What is the primary purpose of',
-        'Which option is most accurate about',
-        'Which scenario correctly applies',
-        'What is a key benefit of',
-        'Which step should be done first in',
-        'What is the most common mistake in',
-        'Which concept is directly related to'
-      ];
-
-      const topicWords = topic
-        .split(/\s+/)
-        .map((w) => w.trim())
-        .filter(Boolean);
-      const firstTopicWord = topicWords[0] || 'the topic';
-
-      return Array.from({ length: normalizedCount }).map((_, index) => {
-        const stem = `${starters[index % starters.length]} ${topic}?`;
-        const answer = `${topic} concept ${index + 1}`;
-
-        if (questionType === 'true_false') {
-          return {
-            question: `${stem} (True/False)`,
-            questionType: 'true_false',
-            options: [],
-            correctAnswer: index % 2 === 0 ? 'True' : 'False',
-            points: 1
-          };
-        }
-
-        if (questionType === 'short_answer') {
-          return {
-            question: stem,
-            questionType: 'short_answer',
-            options: [],
-            correctAnswer: `${firstTopicWord} explanation ${index + 1}`,
-            points: 1
-          };
-        }
-
-        const options = [
-          answer,
-          `${firstTopicWord} misconception ${index + 1}`,
-          `${firstTopicWord} unrelated fact ${index + 1}`,
-          `${firstTopicWord} partial truth ${index + 1}`
-        ];
-
-        return {
-          question: stem,
-          questionType: 'multiple_choice',
-          options,
-          correctAnswer: answer,
-          points: 1
-        };
+    const buildFallbackQuestions = () =>
+      buildSmartQuizQuestions({
+        topic,
+        difficulty,
+        count: normalizedCount,
+        questionType
       });
-    };
 
     const normalizeAndDedupe = (rawQuestions) => {
       const seen = new Set();
@@ -614,21 +564,33 @@ router.post('/generate-quiz-questions', async (req, res) => {
         seen.add(dedupeKey);
 
         const qType = q.questionType || questionType;
-        let options = Array.isArray(q.options) ? q.options.filter(Boolean) : [];
-        let correctAnswer = q.correctAnswer || q.answer || q.correct_answer || '';
+        let options = Array.isArray(q.options)
+          ? [...new Set(q.options.map((opt) => String(opt || '').trim()).filter(Boolean))]
+          : [];
+        let correctAnswer = String(q.correctAnswer || q.answer || q.correct_answer || '').trim();
 
         if (qType === 'multiple_choice') {
           if (options.length < 4) {
-            const fallback = buildFallbackQuestions().find((item) => item.questionType === 'multiple_choice');
-            options = fallback ? fallback.options : ['Option A', 'Option B', 'Option C', 'Option D'];
+            const fallbackSample = buildFallbackQuestions().find((item) => item.questionType === 'multiple_choice');
+            const extraOptions = fallbackSample ? fallbackSample.options : [];
+            for (const candidate of extraOptions) {
+              if (options.length >= 4) break;
+              if (!options.includes(candidate)) {
+                options.push(candidate);
+              }
+            }
           }
+          options = options.slice(0, 4);
           if (!correctAnswer || !options.includes(correctAnswer)) {
-            correctAnswer = options[0];
+            const matchedOption = options.find(
+              (opt) => opt.toLowerCase() === correctAnswer.toLowerCase()
+            );
+            correctAnswer = matchedOption || options[0];
           }
         } else {
           options = [];
           if (!correctAnswer) {
-            correctAnswer = qType === 'true_false' ? 'True' : 'Sample answer';
+            correctAnswer = qType === 'true_false' ? 'True' : 'Clear conceptual explanation';
           }
         }
 
@@ -655,9 +617,9 @@ router.post('/generate-quiz-questions', async (req, res) => {
       return normalized.slice(0, normalizedCount);
     };
 
-    // Fallback data if OpenAI is not configured
+    // Smart domain-aware fallback if external AI is not configured
     if (!openaiClient) {
-      return res.json({ questions: buildFallbackQuestions(), source: 'ai' });
+      return res.json({ questions: buildFallbackQuestions(), source: 'ai', mode });
     }
 
     let parsedQuestions = [];
@@ -676,20 +638,24 @@ Schema:
     "question": "string",
     "questionType": "${questionType}",
     "options": ["string", "string", "string", "string"],
-    "correctAnswer": "string (must match one option)",
+    "correctAnswer": "string (must exactly match one of the 4 options)",
     "points": 1
   }
-]`
+]
+Rules:
+- Every question must test a distinct subtopic/concept.
+- Each multiple-choice question must have 4 completely different, realistic, topic-specific options (never use placeholder labels like "Option A", "concept 1", "misconception", or repeat the same options across questions).
+- Vary the index of correctAnswer across questions (do not always put it first).`
           },
           {
             role: 'user',
             content: `Generate ${normalizedCount} ${difficulty} ${questionType} questions about: ${topic}.
 Mode: ${mode}.
-Ensure questions are clear, distinct, and high quality.`
+Ensure each question has its own tailored, realistic options.`
           }
         ],
         temperature: mode === 'fast' ? 0.5 : mode === 'exam' ? 0.8 : 0.65,
-        max_tokens: usingGroq() ? 1600 : 1200
+        max_tokens: usingGroq() ? 1800 : 1400
       });
 
       const message = completion.choices[0]?.message || {};
@@ -697,10 +663,17 @@ Ensure questions are clear, distinct, and high quality.`
 
       try {
         const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-        const jsonMatch = cleaned.match(/\[\s*\{[\s\S]*\}\s*\]/);
-        parsedQuestions = JSON.parse(jsonMatch ? jsonMatch[0] : cleaned);
+        const arrayMatch = cleaned.match(/\[\s*\{[\s\S]*\}\s*\]/);
+        if (arrayMatch) {
+          parsedQuestions = JSON.parse(arrayMatch[0]);
+        } else {
+          const parsedObj = parseAssistantJson(cleaned);
+          parsedQuestions = Array.isArray(parsedObj)
+            ? parsedObj
+            : (Array.isArray(parsedObj?.questions) ? parsedObj.questions : []);
+        }
       } catch (parseError) {
-        console.warn('AI question parse failed, using fallback:', parseError.message);
+        console.warn('AI question parse failed, using smart fallback:', parseError.message);
         parsedQuestions = buildFallbackQuestions();
         usedSource = 'ai';
       }
@@ -724,16 +697,12 @@ Ensure questions are clear, distinct, and high quality.`
   } catch (error) {
     console.error('Generate quiz questions error:', error);
     try {
-      const { topic = 'Web Development', count = 5 } = req.body || {};
-      const normalizedCount = Math.min(Math.max(Number(count) || 5, 1), 10);
-      const fallback = Array.from({ length: normalizedCount }).map((_, i) => ({
-        question: `Which concept is essential when working with ${topic}? (Part ${i + 1})`,
-        questionType: 'multiple_choice',
-        options: [`${topic} Core Principle`, 'Incorrect Syntax', 'Deprecated Feature', 'Unrelated Module'],
-        correctAnswer: `${topic} Core Principle`,
-        points: 1
-      }));
-      return res.json({ questions: fallback, source: 'ai', mode: 'accurate' });
+      const { topic = 'Web Development', difficulty = 'medium', count = 5, questionType = 'multiple_choice' } = req.body || {};
+      return res.json({
+        questions: buildSmartQuizQuestions({ topic, difficulty, count, questionType }),
+        source: 'ai',
+        mode: 'accurate'
+      });
     } catch {
       return res.status(500).json({ message: 'Server error', error: error.message });
     }
