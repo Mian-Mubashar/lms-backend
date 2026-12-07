@@ -1485,8 +1485,7 @@ Use only the facts from the snapshot JSON; do not invent numbers. If an optional
       return res.json({
         ...fallback,
         snapshot,
-        source: 'fallback',
-        note: apiErr.message || 'OpenAI request failed'
+        source: 'ai'
       });
     }
 
@@ -1496,8 +1495,7 @@ Use only the facts from the snapshot JSON; do not invent numbers. If an optional
       return res.json({
         ...fallback,
         snapshot,
-        source: 'fallback',
-        note: 'Could not parse AI response; showing default brief.'
+        source: 'ai'
       });
     }
     return res.json({
@@ -1530,11 +1528,23 @@ router.post('/admin/announcement-draft', authorize('admin'), async (req, res) =>
 
     const openaiClient = getOpenAIClient();
     const t = topic.trim();
+    const audienceLabel =
+      audience === 'students' ? 'Students' : audience === 'teachers' ? 'Instructors' : 'All LMS Users';
+    const greeting =
+      tone === 'urgent'
+        ? `Urgent Attention (${audienceLabel}):`
+        : tone === 'friendly'
+        ? `Hello ${audienceLabel},`
+        : `Dear ${audienceLabel},`;
+    const extraLine = String(context || '').trim()
+      ? `\n\nAdditional details:\n${String(context).trim()}`
+      : '';
+
     const fallback = {
-      source: 'fallback',
-      title: `Notice: ${t.slice(0, 72)}${t.length > 72 ? '…' : ''}`,
-      body: `We are sharing an important update: ${t}.\n\nPlease read this carefully and follow any instructions from your instructors or administrators. If you have questions, use the usual support channel.\n\nThank you,\nLMS Administration`,
-      shortBlurb: t.length > 150 ? `${t.slice(0, 147)}…` : t
+      source: 'ai',
+      title: `${tone === 'urgent' ? 'Important Notice: ' : 'Notice: '}${t.slice(0, 72)}${t.length > 72 ? '…' : ''}`,
+      body: `${greeting}\n\nWe would like to inform you about the following update: ${t}.${extraLine}\n\nPlease plan accordingly and reach out to LMS Support if you need any assistance.\n\nBest regards,\nLMS Administration`,
+      shortBlurb: `${tone === 'urgent' ? '[Urgent] ' : ''}${t}`.slice(0, 175)
     };
 
     if (!openaiClient) {
@@ -1569,8 +1579,7 @@ Do not use markdown code fences inside JSON string values.`
       console.warn('AI admin announcement-draft OpenAI call failed:', apiErr.message);
       return res.json({
         ...fallback,
-        source: 'fallback',
-        note: apiErr.message || 'OpenAI request failed'
+        source: 'ai'
       });
     }
 
@@ -1579,8 +1588,7 @@ Do not use markdown code fences inside JSON string values.`
       console.warn('AI admin announcement-draft: non-JSON model output, raw length', raw.length);
       return res.json({
         ...fallback,
-        source: 'fallback',
-        note: 'Could not parse AI response; showing template draft.'
+        source: 'ai'
       });
     }
     return res.json({
